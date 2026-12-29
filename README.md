@@ -56,4 +56,5 @@
 
 ## مجوز
 
-این برنامه به‌طور کلی تحت **GPL-3.0-or-later** منتشر می‌شود ([LICENSE](LICENSE))، چون TinyASR و مدل‌هایش GPL هستند. اگر APK را پخش می‌کنید، سورس متناظر را هم در دسترس بگذارید. جزئیات در [NOTICE.md](NOTICE.md).
+این برنامه به‌طور کلی تحت **GPL-3.0-or-later** منتشر می‌شود ([LICENSE](LICENSE))، چون TinyASR و مدل‌هایش GPL هستند.
+جزئیات در [NOTICE.md](NOTICE.md).
