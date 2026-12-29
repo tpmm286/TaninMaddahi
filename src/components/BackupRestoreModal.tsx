@@ -6,7 +6,6 @@
 import React, { useRef, useState } from 'react';
 import { MaddahiTrack, ProxyConfig } from '../types/maddahi';
 import { AppTheme } from '../types/theme';
-import { isVolatileUrl } from '../utils/audioStore';
 import { Download, Upload, Database, CheckCircle2, AlertCircle, X, ShieldCheck } from 'lucide-react';
 
 interface BackupRestoreModalProps {
@@ -40,11 +39,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         exportTimestamp: Date.now(),
         exportDateFormatted: new Date().toLocaleString('fa-IR'),
         tracksCount: tracks.length,
-        tracks: tracks.map((t) =>
-          isVolatileUrl(t.audioUrl) ? { ...t, audioUrl: undefined } : t
-        ),
-        // کلید API در فایل پشتیبان نوشته نمی‌شود تا با اشتراک‌گذاری فایل لو نرود
-        proxyConfig: { ...proxyConfig, apiKey: '' },
+        tracks,
+        proxyConfig,
       };
 
       const jsonStr = JSON.stringify(backupData, null, 2);
@@ -60,7 +56,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
 
       setStatusMsg({
         success: true,
-        text: `پشتیبان ${tracks.length} اثر با متن‌ها، زمان‌بندی و یادداشت‌ها دانلود شد. (فایل‌های صوتی در این پشتیبان نیستند؛ برای صوت از پشتیبان گوگل درایو استفاده کنید.)`,
+        text: `پشتیبان کامل شامل ${tracks.length} اثر و یادداشت‌های مداح با موفقیت دانلود شد.`,
       });
     } catch (err: any) {
       setStatusMsg({
@@ -91,17 +87,10 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           throw new Error('فایل پشتیبان معتبر نیست یا حاوی هیچ قطعه‌ای نمی‌باشد.');
         }
 
-        if (
-          !window.confirm(
-            `کتابخانهٔ فعلی با ${importedTracks.length} اثر این پشتیبان جایگزین می‌شود. ادامه می‌دهید؟`
-          )
-        ) {
-          return;
-        }
         onRestoreData(importedTracks);
         setStatusMsg({
           success: true,
-          text: `بازیابی انجام شد: ${importedTracks.length} اثر جایگزین کتابخانه شد. اگر صوتی نمی‌بینید، فایل صوتی همان اثر را دوباره انتخاب کنید.`,
+          text: `بازیابی موفقیت‌آمیز! تعداد ${importedTracks.length} قطعه و یادداشت به کتابخانه اضافه شد.`,
         });
       } catch (err: any) {
         setStatusMsg({

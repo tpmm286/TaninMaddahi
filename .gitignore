@@ -1,4 +1,7 @@
 node_modules/
+.tinyasr/
+asr-wasm/target/
+public/asr/
 build/
 dist/
 coverage/
@@ -7,8 +10,6 @@ coverage/
 .env*
 !.env.example
 
-# Android (Capacitor): پوشهٔ android در هر ساخت (GitHub Actions) از نو ساخته می‌شود
-android/
 # Android (Capacitor) build outputs
 android/.gradle/
 android/build/

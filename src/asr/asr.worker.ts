@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const ctx: any = self;
+const gunzip = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('فایل مدل آفلاین در برنامه نیست: ' + url);
+  const s = r.body!.pipeThrough(new (ctx as any).DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+};
+ctx.onmessage = async (e: MessageEvent) => {
+  const { pcm, base } = e.data as { pcm: Float32Array; base: string };
+  try {
+    const module = await WebAssembly.compile(await (await fetch(base + 'tinyasr.wasm')).arrayBuffer());
+    const imports: any = {};
+    for (const i of WebAssembly.Module.imports(module)) (imports[i.module] ||= {})[i.name] = () => 0;
+    const x: any = (await WebAssembly.instantiate(module, imports)).exports;
+    const put = (b: Uint8Array) => {
+      const p = x.tm_alloc(b.length) >>> 0;
+      new Uint8Array(x.memory.buffer, p, b.length).set(b);
+      return p;
+    };
+    const str = (p: number) => {
+      const m = new Uint8Array(x.memory.buffer);
+      let end = p;
+      while (m[end]) end++;
+      return new TextDecoder().decode(m.slice(p, end));
+    };
+    const asr = await gunzip(base + 'model.bin');
+    const vad = await gunzip(base + 'vad.bin');
+    const a = put(asr), v = put(vad), err = put(new Uint8Array(512));
+    const models = x.tinyasr_load(a, asr.length, v, vad.length, err, 512);
+    if (!models) throw new Error(str(err));
+    const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    const file = x.tinyasr_file_new(models, put(bytes), pcm.length, put(new TextEncoder().encode('fa\0')), 4);
+    if (!file) throw new Error('مدل، زبان فارسی را نپذیرفت');
+    const words: any[] = [];
+    for (let p = x.tinyasr_file_next(file); p; p = x.tinyasr_file_next(file)) {
+      words.push(...JSON.parse(str(p >>> 0)));
+      ctx.postMessage({ progress: x.tinyasr_file_progress(file) });
+    }
+    ctx.postMessage({ words });
+  } catch (err: any) {
+    ctx.postMessage({ error: String(err?.message || err) });
+  }
+};

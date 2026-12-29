@@ -1,7 +1,8 @@
 {
   "name": "tanin-maddahi",
   "private": true,
-  "version": "1.0.1",
+  "license": "GPL-3.0-or-later",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

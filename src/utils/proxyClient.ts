@@ -53,25 +53,7 @@ export async function testProxyDirect(cfg: {
   modelName?: string;
 }): Promise<{ success: boolean; message?: string; error?: string; latency?: number; modelsList?: string[] }> {
   const start = Date.now();
-  if (needsKeyButMissing(cfg)) return { success: false, error: MISSING_KEY_MSG };
   const headers = { 'Content-Type': 'application/json', ...authHeaders(cfg.apiKey) };
-
-  // OpenRouter: فهرست مدل‌ها بدون کلید هم باز است؛ اعتبار کلید را جدا بررسی می‌کنیم
-  if (isOpenRouter(cfg.baseUrl)) {
-    try {
-      const b = norm(cfg.baseUrl).replace(/\/chat\/completions$/, '');
-      const keyUrl = b.endsWith('/v1') ? `${b}/auth/key` : `${b}/v1/auth/key`;
-      const r = await timedFetch(keyUrl, { headers }, 8000);
-      if (r.status === 401 || r.status === 403) {
-        return { success: false, error: 'کلید OpenRouter نامعتبر است (۴۰۱). کلید را دوباره بسازید و کامل بچسبانید.' };
-      }
-      if (r.ok) {
-        return { success: true, latency: Date.now() - start, message: 'کلید OpenRouter معتبر است و ارتباط برقرار شد.' };
-      }
-    } catch (e: any) {
-      return { success: false, error: friendlyError(e) };
-    }
-  }
 
   // 1) GET /models
   try {
@@ -142,24 +124,18 @@ async function readChatContent(res: Response): Promise<string> {
       if (!t.startsWith('data:')) continue;
       const payload = t.slice(5).trim();
       if (!payload || payload === '[DONE]') continue;
-      let j: any = null;
       try {
-        j = JSON.parse(payload);
+        const j = JSON.parse(payload);
+        out += j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.message?.content ?? '';
       } catch {
         /* نادیده */
       }
-      if (!j) continue;
-      if (j.error) throw new Error(j.error.message || JSON.stringify(j.error).slice(0, 200));
-      out += j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.message?.content ?? '';
     }
     return out;
   }
   try {
-    const j = JSON.parse(text);
-    if (j?.error) throw new Error(j.error.message || JSON.stringify(j.error).slice(0, 200));
-    return j?.choices?.[0]?.message?.content || '';
-  } catch (err: any) {
-    if (err instanceof Error && !(err instanceof SyntaxError)) throw err;
+    return JSON.parse(text)?.choices?.[0]?.message?.content || '';
+  } catch {
     const looksHtml = /^\s*<(!doctype|html)/i.test(text);
     throw new Error(
       looksHtml
@@ -333,7 +309,6 @@ export async function extractViaProxyDirect(opts: {
   onProgress?: (msg: string) => void;
 }): Promise<{ success: boolean; source?: string; modelUsed?: string; data?: any; error?: string }> {
   const { proxyConfig: cfg, mimeType = 'audio/mp3' } = opts;
-  if (needsKeyButMissing(cfg)) return { success: false, error: MISSING_KEY_MSG };
   const model = cfg.modelName || 'gemini-2.5-flash';
   const mime = mimeType.toLowerCase();
   const clean = opts.audioBase64 ? opts.audioBase64.replace(/^data:[^;]+;base64,/, '') : '';
@@ -399,41 +374,6 @@ function wrap(model: string, title: string | undefined, lines: any[], t?: string
   };
 }
 
-
-const MISSING_KEY_MSG =
-  'برای OpenRouter باید کلید API وارد شود (شروع با sk-or-v1-…). در «تنظیم سرور واسط» کلید را بچسبانید و «ذخیرهٔ تنظیمات» را بزنید.';
-function needsKeyButMissing(cfg: { baseUrl?: string; apiKey?: string }): boolean {
-  return /openrouter\.ai/i.test(cfg.baseUrl || '') && !(cfg.apiKey || '').trim();
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const isOpenRouter = (url?: string) => /openrouter\.ai/i.test(url || '');
-
-function friendlyError(e: any): string {
-  const msg = String(e?.message || e || '');
-  if (e?.name === 'AbortError' || /abort/i.test(msg)) {
-    return 'زمان انتظار پاسخ تمام شد (مدل کند است یا سرور پاسخ نمی‌دهد).';
-  }
-  if (/failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
-    return 'اتصال به سرور واسط برقرار نشد (اینترنت/VPN را بررسی کنید یا آدرس Base URL را چک کنید).';
-  }
-  return msg || 'خطای نامشخص';
-}
-
-function statusError(status: number, body: string): string {
-  const t = body.replace(/\s+/g, ' ').slice(0, 200);
-  if (status === 429) {
-    return `سقف درخواست مدل رایگان پر شده است (۴۲۹). چند دقیقه صبر کنید یا فردا دوباره امتحان کنید. ${t}`;
-  }
-  if (status === 401 || status === 403) return `کلید API وارد نشده، نامعتبر یا بدون دسترسی است (${status}). کلید را در «تنظیم سرور واسط» بررسی و ذخیره کنید. ${t}`;
-  if (status === 402) return `اعتبار حساب برای این مدل کافی نیست (۴۰۲). ${t}`;
-  if (status === 404 && /data policy|privacy|publication/i.test(body)) {
-    return `مدل رایگان به خاطر تنظیم حریم خصوصی حساب OpenRouter مسدود است (۴۰۴). در openrouter.ai/settings/privacy گزینه‌های مربوط به مدل‌های رایگان (Free model publication / training) را فعال کنید. ${t}`;
-  }
-  if (status === 404) return `مدل یا آدرس پیدا نشد (۴۰۴): نام مدل را بررسی کنید. ${t}`;
-  return `پاسخ سرور واسط با کد ${status}: ${t}`;
-}
-
 type ChunkResult = { lines?: any[]; title?: string; category?: string; error?: string };
 
 async function runWhisperChunk(cfg: ProxyConfig, model: string, c: AudioChunk): Promise<ChunkResult> {
@@ -475,7 +415,7 @@ async function runChatChunk(
   model: string,
   audioB64: string | null,
   format: string,
-  opts: { existingLyrics?: string; title?: string; audioDuration?: number; extraNote?: string },
+  opts: { existingLyrics?: string; title?: string; audioDuration?: number },
   offset: number,
   duration: number
 ): Promise<ChunkResult> {
@@ -492,22 +432,17 @@ async function runChatChunk(
           existingLyrics: opts.existingLyrics,
           title: opts.title,
           audioDuration: duration || opts.audioDuration,
-        }) + partNote + (opts.extraNote || ''),
+        }) + partNote,
     },
   ];
   if (audioB64) content.push({ type: 'input_audio', input_audio: { data: audioB64, format } });
 
-  const openRouter = isOpenRouter(cfg.baseUrl);
   const send = (extra: Record<string, any>) =>
     timedFetch(
       chatUrl(cfg.baseUrl),
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders(cfg.apiKey),
-          ...(openRouter ? { 'X-Title': 'Tanin Maddahi' } : {}),
-        },
+        headers: { 'Content-Type': 'application/json', ...authHeaders(cfg.apiKey) },
         body: JSON.stringify({
           model,
           messages: [
@@ -515,9 +450,7 @@ async function runChatChunk(
             { role: 'user', content },
           ],
           temperature: 0.1,
-          // مدل‌های استدلالی (مثل Nemotron) را خاموش می‌کنیم تا سریع‌تر و کم‌مصرف‌تر باشد
-          ...(openRouter && !extra.__noReasoning ? { reasoning: { enabled: false } } : {}),
-          ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== '__noReasoning')),
+          ...extra,
         }),
       },
       180000
@@ -525,28 +458,11 @@ async function runChatChunk(
 
   try {
     // stream=true: جلوگیری از تایم‌اوت Vercel هنگام پردازش صوت
-    let r: Response | null = null;
-    let lastBody = '';
-    for (let attempt = 0; attempt < 4; attempt++) {
-      r = await send({ stream: true, response_format: { type: 'json_object' } });
-      if (r.status === 400 || r.status === 422) r = await send({ stream: true, __noReasoning: true });
-      if (r.ok) break;
-      // محدودیت نرخ یا خطای موقت سرور: با تاخیر دوباره تلاش کن
-      if (r.status === 429 || r.status >= 500) {
-        lastBody = await r.text();
-        const ra = Number(r.headers.get('retry-after'));
-        const wait = ra > 0 ? Math.min(ra, 30) * 1000 : [4000, 10000, 20000][attempt] || 20000;
-        if (attempt < 3) {
-          await sleep(wait);
-          continue;
-        }
-        return { error: statusError(r.status, lastBody) };
-      }
-      break;
-    }
-    if (!r || !r.ok) {
-      const t = r ? await r.text() : '';
-      return { error: statusError(r ? r.status : 0, t) };
+    let r = await send({ stream: true, response_format: { type: 'json_object' } });
+    if (r.status === 400 || r.status === 422) r = await send({ stream: true });
+    if (!r.ok) {
+      const t = await r.text();
+      return { error: `پاسخ سرور واسط با کد ${r.status}: ${t.replace(/\s+/g, ' ').slice(0, 220)}` };
     }
     const text = await readChatContent(r);
     if (!text) return { error: 'سرور واسط پاسخ خالی داد.' };
@@ -557,38 +473,6 @@ async function runChatChunk(
     }
     return { error: `مدل پاسخ داد اما ساختار lines نداشت: ${text.slice(0, 160)}` };
   } catch (e: any) {
-    return { error: `خطا در ارتباط با سرور واسط: ${friendlyError(e)}` };
+    return { error: `خطا در ارتباط با سرور واسط: ${e.message || 'تایم‌اوت یا شبکه'}` };
   }
-}
-
-/** استخراج یک قطعهٔ آماده (WAV) بدون برش مجدد؛ برای حلقهٔ قطعه‌های برنامه */
-export async function extractChunkDirect(opts: {
-  proxyConfig: ProxyConfig;
-  audioBase64: string;
-  existingLyrics?: string;
-  title?: string;
-  audioDuration?: number;
-}): Promise<{ success: boolean; source?: string; modelUsed?: string; data?: any; error?: string }> {
-  const cfg = opts.proxyConfig;
-  if (needsKeyButMissing(cfg)) return { success: false, error: MISSING_KEY_MSG };
-  const model = cfg.modelName || 'gemini-2.5-flash';
-  const useWhisper = cfg.endpointType === 'audio_transcriptions' || model.toLowerCase().includes('whisper');
-  const chunk: AudioChunk = { base64: opts.audioBase64, format: 'wav', offset: 0, duration: opts.audioDuration || 0 };
-  const r = useWhisper
-    ? await runWhisperChunk(cfg, model, chunk)
-    : await runChatChunk(
-        cfg,
-        model,
-        opts.audioBase64,
-        'wav',
-        {
-          ...opts,
-          extraNote:
-            '\nتوجه: ابتدا و انتهای این فایل ممکن است چند ثانیه از مصرع قبل یا بعد باشد (فقط برای فهم بهتر). زمان‌ها را نسبت به ابتدای همین فایل (از صفر) بنویس و مصرع ناقص ابتدا یا انتها را هم با همان‌چه شنیده می‌شود بنویس.',
-        },
-        0,
-        opts.audioDuration || 0
-      );
-  if (r.error || !r.lines?.length) return { success: false, error: r.error || 'ابیاتی یافت نشد.' };
-  return wrap(model, opts.title, r.lines, r.title, r.category);
 }

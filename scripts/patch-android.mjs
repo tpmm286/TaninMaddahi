@@ -52,7 +52,7 @@ const run = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10) || 1;
 // اگر روی تگ مثل v1.2.0 ساخته شود، همان نسخه در برنامه ثبت می‌شود
 const refName = process.env.GITHUB_REF_NAME || '';
 const tagMatch = /^v(\d+(?:\.\d+){0,3})$/.exec(refName);
-const versionName = tagMatch ? tagMatch[1] : `1.0.${run}`;
+const versionName = tagMatch ? tagMatch[1] : `2.0.${run}`;
 const gradlePath = path.join(androidDir, 'app/build.gradle');
 let gradle = fs.readFileSync(gradlePath, 'utf8');
 gradle = gradle

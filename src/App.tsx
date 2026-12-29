@@ -1225,8 +1225,6 @@ export default function App() {
         isOpen={isGoogleDriveOpen}
         onClose={() => setIsGoogleDriveOpen(false)}
         onTracksImported={handleTracksImported}
-        tracks={tracks}
-        onRestoreData={handleRestoreData}
         theme={theme}
       />
 

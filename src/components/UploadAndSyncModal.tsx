@@ -33,8 +33,8 @@ import {
 
 import { AppTheme } from '../types/theme';
 import { apiUrl, getApiBase } from '../utils/api';
-import { splitAudioToWavChunks } from '../utils/audioChunks';
-import { readJsonSafe, extractViaProxyDirect, extractChunkDirect } from '../utils/proxyClient';
+import { transcribeOffline } from '../asr/offlineAsr';
+import { readJsonSafe, extractViaProxyDirect } from '../utils/proxyClient';
 import { copyText, lrcStamp } from '../utils/clipboard';
 
 interface UploadAndSyncModalProps {
@@ -81,7 +81,7 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
   const [processStep, setProcessStep] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [usedModel, setUsedModel] = useState<string>('');
-  const [usedSource, setUsedSource] = useState<'custom_proxy' | 'gemini_direct' | 'text_estimated' | null>(null);
+  const [usedSource, setUsedSource] = useState<'custom_proxy' | 'gemini_direct' | 'offline' | 'text_estimated' | null>(null);
 
   // Review & Confirmation step before final save
   const [previewStep, setPreviewStep] = useState<boolean>(false);
@@ -228,7 +228,6 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
 
   // Perform AI Sync & Extraction (supporting custom OpenAI-compatible proxy server)
   const handleProcessAndSync = async () => {
-    if (isProcessing) return; // جلوگیری از شروع دوبارهٔ همزمان
     if (!title.trim()) {
       setErrorMsg('لطفاً عنوان اثر را وارد نمایید.');
       return;
@@ -255,126 +254,19 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
       let detectedCategory = category;
       let realError = '';
 
-      // سرورهای واسط معمولاً حجم درخواست را محدود می‌کنند (خطای 413): صوت را روی گوشی
-      // فشرده و به بخش‌های کوتاه تقسیم می‌کنیم و بخش‌ها را پشت سر هم می‌فرستیم.
-      let skipSingleRequest = false;
-      if (proxyConfig?.enabled && proxyConfig?.baseUrl && audioUrl) {
-        let chunks: Awaited<ReturnType<typeof splitAudioToWavChunks>> | null = null;
-        try {
-          setProcessStep('در حال آماده‌سازی صوت (فشرده‌سازی و تقسیم به بخش‌های کوچک)...');
-          // مدل‌های رایگان OpenRouter سقف تعداد درخواست دارند؛ قطعه‌های بلندتر = درخواست کمتر
-          const secs = /openrouter\.ai/i.test(proxyConfig?.baseUrl || '') ? 40 : 15;
-          chunks = await splitAudioToWavChunks(audioUrl, secs);
-        } catch (e) {
-          console.warn('Audio chunking failed, falling back to single request:', e);
-        }
-
-        if (chunks && chunks.length > 0) {
-          skipSingleRequest = true;
-          const collected: any[] = [];
-          let lastError = '';
-          let firstData: any = null;
-          let okChunks = 0;
-          let failStreak = 0;
-
-          for (let ci = 0; ci < chunks.length; ci++) {
-            const ch = chunks[ci];
-            setProcessStep(
-              `در حال استخراج متن بخش ${ci + 1} از ${chunks.length}` +
-                (ci > 0 ? ` (${okChunks} موفق)` : '') +
-                '...'
-            );
-            if (ci > 0) await new Promise((r) => setTimeout(r, 1500));
-            // هر بخش تا دو بار تلاش می‌شود تا مصرعی به‌خاطر خطای لحظه‌ای جا نیفتد
-            let chunkOk = false;
-            for (let attempt = 0; attempt < 2; attempt++) {
-              try {
-                let d: any;
-                if (!getApiBase()) {
-                  // بدون سرور برنامه (نسخهٔ اندروید): ارسال مستقیم به سرور واسط
-                  d = await extractChunkDirect({
-                    proxyConfig,
-                    audioBase64: ch.base64,
-                    existingLyrics: chunks.length === 1 ? existingPoemText.trim() : '',
-                    title: title.trim(),
-                    audioDuration: Math.round(ch.duration),
-                  });
-                } else {
-                  const response = await fetch(apiUrl('/api/gemini/transcribe-sync'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      audioBase64: ch.base64,
-                      mimeType: 'audio/wav',
-                      existingLyrics: chunks.length === 1 ? existingPoemText.trim() : '',
-                      title: title.trim(),
-                      audioDuration: Math.round(ch.duration),
-                      proxyConfig,
-                    }),
-                  });
-                  d = await readJsonSafe(response);
-                }
-                if (d.success && d.data?.lines?.length > 0) {
-                  if (!firstData) firstData = d;
-                  d.data.lines.forEach((l: any) => {
-                    const st = (Number(l.startTime) || 0) + ch.start;
-                    const en = (Number(l.endTime) || Number(l.startTime) + 3 || 3) + ch.start;
-                    // مصرع فقط در قطعه‌ای پذیرفته می‌شود که شروعش در بازهٔ اصلی همان قطعه است
-                    // (حاشیه‌های اضافه فقط برای فهم بهتر مدل است و نیمه‌مصرع‌ها دور ریخته می‌شوند)
-                    if (st < ch.coreStart - 0.3 || st >= ch.coreEnd) return;
-                    collected.push({ ...l, startTime: st, endTime: Math.max(en, st + 0.5) });
-                  });
-                  lastError = '';
-                  okChunks++;
-                  failStreak = 0;
-                  chunkOk = true;
-                  break;
-                } else {
-                  lastError = d.error || 'پاسخ معتبری دریافت نشد.';
-                }
-              } catch (e: any) {
-                lastError = e?.message || 'خطای شبکه';
-              }
-            }
-            if (!chunkOk) failStreak++;
-            // اگر بخش اول خطا داد یا دو بخش پشت‌سرهم شکست خورد، همان‌جا متوقف شو و خطا را نشان بده
-            if (!chunkOk && (ci === 0 || failStreak >= 2)) break;
-            // سقف درخواست یا کلید نامعتبر: ادامهٔ بقیهٔ قطعه‌ها فایده ندارد
-            if (lastError.includes('سقف درخواست') || lastError.includes('کلید API')) break;
-          }
-
-          if (collected.length > 0) {
-            collected.sort((x, y) => x.startTime - y.startTime);
-            finalLines = collected.map((l: any, i: number) => ({
-              id: `line-${i}-${Date.now()}`,
-              startTime: Math.round(l.startTime * 10) / 10,
-              endTime: Math.round(l.endTime * 10) / 10,
-              text: (l.text || '').trim(),
-              type: l.type === 'chorus' ? 'chorus' : l.type === 'mention' ? 'mention' : 'verse',
-              stanzaIndex: Math.floor(i / 4) + 1,
-            })) as LyricLine[];
-
-            if (firstData?.source === 'custom_proxy') {
-              setUsedSource('custom_proxy');
-              setUsedModel(firstData.modelUsed || proxyConfig.modelName);
-            } else {
-              setUsedSource('gemini_direct');
-            }
-            if (firstData?.data?.category) {
-              detectedCategory = firstData.data.category;
-              setCategory(detectedCategory);
-            }
-          } else if (lastError) {
-            realError = lastError;
-          }
-        }
-      }
-
-      if (!skipSingleRequest) {
       // Call server endpoint with proxy config
       try {
         let data: any;
-        if (!getApiBase() && proxyConfig?.enabled && proxyConfig?.baseUrl) {
+        const hasServer = Boolean(getApiBase() || (proxyConfig?.enabled && proxyConfig?.baseUrl));
+        const runOffline = async () => {
+          if (!audioUrl || existingPoemText.trim()) return { success: false, error: 'صوتی برای تشخیص وجود ندارد.' };
+          const buf = await (await fetch(audioUrl)).arrayBuffer();
+          const lines = await transcribeOffline(buf, setProcessStep);
+          return { success: true, source: 'offline', data: { lines } as any };
+        };
+        if (!hasServer) {
+          data = await runOffline();
+        } else if (!getApiBase() && proxyConfig?.enabled && proxyConfig?.baseUrl) {
           // بدون سرور برنامه: ارسال مستقیم به سرور واسط
           data = await extractViaProxyDirect({
             proxyConfig,
@@ -401,6 +293,11 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
           data = await readJsonSafe(response);
         }
 
+        // اگر سرور خطا داد، تشخیص آفلاین جایگزین می‌شود
+        if (hasServer && !data?.data?.lines?.length) {
+          try { data = await runOffline(); } catch (e) { console.warn(e); }
+        }
+
         if (data.success && data.data?.lines?.length > 0) {
           finalLines = data.data.lines.map((l: any, i: number) => ({
             id: `line-${i}-${Date.now()}`,
@@ -419,7 +316,7 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
             setUsedSource('custom_proxy');
             setUsedModel(data.modelUsed || proxyConfig.modelName);
           } else {
-            setUsedSource('gemini_direct');
+            setUsedSource(data.source === 'offline' ? 'offline' : 'gemini_direct');
           }
 
           if (data.data.category) {
@@ -437,8 +334,14 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
         }
       } catch (e: any) {
         console.warn('API call exception:', e);
+        if (audioUrl && !existingPoemText.trim() && (getApiBase() || proxyConfig?.enabled)) {
+          try {
+            const lines = await transcribeOffline(await (await fetch(audioUrl)).arrayBuffer(), setProcessStep);
+            finalLines = lines.map((l, i) => ({ ...l, id: `line-${i}-${Date.now()}`, type: 'verse' as const, stanzaIndex: Math.floor(i / 4) + 1 }));
+            if (finalLines.length) setUsedSource('offline');
+          } catch (off) { console.warn(off); }
+        }
         realError = `${e?.name || 'Error'}: ${e?.message || e}`;
-      }
       }
 
       // If user provided existing poem text and audio extraction didn't populate:
@@ -582,14 +485,14 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
                       </span>
                     ) : (
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-stone-800 text-stone-400">
-                        پیش‌فرض سامانه
+                        آفلاین روی گوشی
                       </span>
                     )}
                   </div>
                   <p className="text-[10px] text-stone-400 truncate mt-0.5">
                     {proxyConfig?.enabled && proxyConfig?.baseUrl
                       ? `آدرس: ${proxyConfig.baseUrl}`
-                      : 'می‌توانید سرور شخصی خود با معماری OpenAI را جهت سرعت بیشتر متصل کنید.'}
+                      : 'بدون سرور کار می‌کند؛ اتصال سرور هوش مصنوعی اختیاری است.'}
                   </p>
                 </div>
               </div>
@@ -803,7 +706,7 @@ export const UploadAndSyncModal: React.FC<UploadAndSyncModalProps> = ({
                     <p className="text-[11px] text-stone-400 mt-0.5">
                       {proxyConfig?.enabled
                         ? `ارتباط با سرور واسط ${proxyConfig.modelName || 'OpenAI'} جهت تبدیل با حداکثر سرعت...`
-                        : 'سیستم در حال استخراج و بخش‌بندی زمانی ابیات است...'}
+                        : 'پردازش روی گوشی؛ صوت جایی ارسال نمی‌شود.'}
                     </p>
                   </div>
                 </div>

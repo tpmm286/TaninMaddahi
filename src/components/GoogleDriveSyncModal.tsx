@@ -6,48 +6,14 @@
 import React, { useState, useEffect } from 'react';
 import { MaddahiTrack } from '../types/maddahi';
 import { AppTheme } from '../types/theme';
-import { saveAudio, loadAudio, isVolatileUrl, measureAudioDuration } from '../utils/audioStore';
-import {
-  GoogleDriveConfig,
-  DRIVE_CONFIG_STORAGE_KEY,
-  BACKUP_FILE_NAME,
-  BACKUP_AUDIO_PREFIX,
-  DriveFile,
-  getGoogleDriveAccessToken,
-  listDriveFolderFiles,
-  isAudioDriveFile,
-  downloadDriveFile,
-  uploadDriveFile,
-} from '../services/googleDriveService';
-import {
-  Cloud,
-  CloudUpload,
-  CloudDownload,
-  FolderGit2,
-  CheckCircle2,
-  AlertCircle,
-  Loader2,
-  Download,
-  ShieldCheck,
-} from 'lucide-react';
-
-function readBlobText(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result || ''));
-    r.onerror = () => reject(new Error('خواندن فایل پشتیبان ممکن نشد.'));
-    r.readAsText(blob);
-  });
-}
+import { apiUrl } from '../utils/api';
+import { GoogleDriveConfig, DRIVE_CONFIG_STORAGE_KEY } from '../services/googleDriveService';
+import { Cloud, Key, FolderGit2, CheckCircle2, AlertCircle, Loader2, Download, ExternalLink, ShieldCheck } from 'lucide-react';
 
 interface GoogleDriveSyncModalProps {
   isOpen: boolean;
   onClose: () => void;
   onTracksImported: (newTracks: MaddahiTrack[]) => void;
-  /** همهٔ آثار فعلی (برای پشتیبان‌گیری) */
-  tracks: MaddahiTrack[];
-  /** جایگزینی کتابخانه با پشتیبان دانلودشده */
-  onRestoreData: (restoredTracks: MaddahiTrack[]) => void;
   theme?: AppTheme;
 }
 
@@ -63,8 +29,6 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
   isOpen,
   onClose,
   onTracksImported,
-  tracks,
-  onRestoreData,
   theme = 'soft-green',
 }) => {
   const isGreen = theme === 'soft-green';
@@ -87,10 +51,7 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [fetchedFiles, setFetchedFiles] = useState<DriveFile[]>([]);
-  const [busy, setBusy] = useState<null | 'import' | 'backup' | 'restore'>(null);
-  const [progress, setProgress] = useState<string>('');
-  const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [fetchedFiles, setFetchedFiles] = useState<any[]>([]);
   const [selectedFileIds, setSelectedFileIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -115,24 +76,29 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
         throw new Error('لطفاً تمامی فیلدهای Client ID، Client Secret، Refresh Token و Folder ID را وارد کنید.');
       }
 
-      const token = await getGoogleDriveAccessToken(
-        config.clientId,
-        config.clientSecret,
-        config.refreshToken
-      );
-      const all = await listDriveFolderFiles(token, config.folderId);
-      const audioFiles = all.filter(isAudioDriveFile);
-      setFetchedFiles(audioFiles);
-      const hasBackup = all.some((f) => f.name === BACKUP_FILE_NAME);
-      setSuccessMsg(
-        `ارتباط با گوگل درایو برقرار شد. ${audioFiles.length} فایل صوتی در پوشه یافت شد.` +
-          (hasBackup ? ' یک فایل پشتیبان هم در این پوشه هست.' : '')
-      );
-      const sel: Record<string, boolean> = {};
-      audioFiles.forEach((f) => {
-        sel[f.id] = true;
+      const res = await fetch(apiUrl('/api/drive/sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: config.clientId,
+          clientSecret: config.clientSecret,
+          refreshToken: config.refreshToken,
+          folderId: config.folderId,
+        }),
       });
-      setSelectedFileIds(sel);
+
+      const data = await res.json();
+      if (data.success && Array.isArray(data.files)) {
+        setFetchedFiles(data.files);
+        setSuccessMsg(`ارتباط با گوگل درایو برقرار شد. ${data.files.length} فایل صوتی در پوشه یافت شد.`);
+        const sel: Record<string, boolean> = {};
+        data.files.forEach((f: any) => {
+          sel[f.id] = true;
+        });
+        setSelectedFileIds(sel);
+      } else {
+        throw new Error(data.error || 'خطا در همگام‌سازی با گوگل درایو.');
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'خطای شبکه در ارتباط با گوگل درایو');
     } finally {
@@ -140,238 +106,49 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
     }
   };
 
-  const detectCategory = (name: string): MaddahiTrack['category'] => {
-    const n = name.toLowerCase();
-    if (n.includes('شور') || n.includes('shoor')) return 'shoor';
-    if (n.includes('واحد') || n.includes('vahed')) return 'vahed';
-    if (n.includes('روضه') || n.includes('rozeh')) return 'rozeh';
-    if (n.includes('دودمه') || n.includes('doodameh')) return 'doodameh';
-    if (n.includes('مناجات') || n.includes('monajat')) return 'monajat';
-    return 'zamineh';
-  };
-
-  const requireConfig = () => {
-    if (!config.clientId || !config.clientSecret || !config.refreshToken || !config.folderId) {
-      throw new Error('لطفاً تمامی فیلدهای Client ID، Client Secret، Refresh Token و Folder ID را وارد کنید.');
-    }
-  };
-
-  // دانلود فایل‌های انتخاب‌شده با توکن و ذخیرهٔ ماندگار آن‌ها در برنامه
-  const handleImportSelected = async () => {
+  const handleImportSelected = () => {
     const filesToImport = fetchedFiles.filter((f) => selectedFileIds[f.id]);
     if (filesToImport.length === 0) {
       setErrorMsg('هیچ فایلی برای ورود انتخاب نشده است.');
       return;
     }
 
-    setBusy('import');
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    const newTracks: MaddahiTrack[] = [];
-    let lastError = '';
+    const newTracks: MaddahiTrack[] = filesToImport.map((file, idx) => {
+      const cleanName = (file.name || `فایل گوگل درایو ${idx + 1}`)
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[_]/g, ' ');
 
-    try {
-      requireConfig();
-      const token = await getGoogleDriveAccessToken(config.clientId, config.clientSecret, config.refreshToken);
+      const lowerName = cleanName.toLowerCase();
+      let detectedCategory: 'zamineh' | 'shoor' | 'vahed' | 'rozeh' | 'doodameh' | 'monajat' = 'zamineh';
+      if (lowerName.includes('شور') || lowerName.includes('shoor')) detectedCategory = 'shoor';
+      else if (lowerName.includes('واحد') || lowerName.includes('vahed')) detectedCategory = 'vahed';
+      else if (lowerName.includes('روضه') || lowerName.includes('rozeh')) detectedCategory = 'rozeh';
+      else if (lowerName.includes('دودمه') || lowerName.includes('doodameh')) detectedCategory = 'doodameh';
+      else if (lowerName.includes('مناجات') || lowerName.includes('monajat')) detectedCategory = 'monajat';
+      else if (lowerName.includes('زمینه') || lowerName.includes('zamineh')) detectedCategory = 'zamineh';
 
-      for (let idx = 0; idx < filesToImport.length; idx++) {
-        const file = filesToImport[idx];
-        setProgress(`در حال دانلود فایل ${idx + 1} از ${filesToImport.length}: ${file.name}`);
-        try {
-          const blob = await downloadDriveFile(token, file.id);
-          const trackId = `drive_track_${file.id}_${Date.now()}_${idx}`;
-          const saved = await saveAudio(trackId, blob);
-          const url = URL.createObjectURL(blob);
-          const dur = (await measureAudioDuration(url)) || 90;
-          const cleanName = (file.name || `فایل گوگل درایو ${idx + 1}`)
-            .replace(/\.[^/.]+$/, '')
-            .replace(/[_]/g, ' ');
+      return {
+        id: `drive_track_${file.id}_${Date.now()}_${idx}`,
+        title: cleanName,
+        maddah: 'مداح گوگل درایو',
+        category: detectedCategory,
+        duration: 90,
+        audioUrl: file.webContentLink || `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`,
+        lyricsLines: [
+          { id: `line_1_${Date.now()}`, startTime: 0, endTime: 10, text: `[فایل وارد شده از گوگل درایو: ${cleanName}]`, type: 'verse' },
+          { id: `line_2_${Date.now()}`, startTime: 10, endTime: 30, text: 'جهت همگام‌سازی هوشمند متن، روی دکمه همگامی کلیک کنید.', type: 'verse' },
+        ],
+        isCustom: true,
+        occasion: 'گوگل درایو',
+        createdAt: Date.now(),
+      };
+    });
 
-          newTracks.push({
-            id: trackId,
-            title: cleanName,
-            maddah: 'مداح گوگل درایو',
-            category: detectCategory(cleanName),
-            duration: dur,
-            audioUrl: url,
-            hasLocalAudio: saved,
-            audioFileName: file.name,
-            lyricsLines: [
-              { id: `line_1_${Date.now()}_${idx}`, startTime: 0, endTime: Math.min(10, dur), text: `[فایل وارد شده از گوگل درایو: ${cleanName}]`, type: 'verse' },
-              { id: `line_2_${Date.now()}_${idx}`, startTime: Math.min(10, dur), endTime: Math.min(30, dur), text: 'جهت همگام‌سازی هوشمند متن، روی دکمه همگامی کلیک کنید.', type: 'verse' },
-            ],
-            isCustom: true,
-            occasion: 'گوگل درایو',
-            createdAt: Date.now(),
-          });
-        } catch (e: any) {
-          lastError = e?.message || 'خطای نامشخص';
-        }
-      }
-    } catch (e: any) {
-      lastError = e?.message || 'خطای نامشخص';
-    }
-
-    setBusy(null);
-    setProgress('');
-
-    if (newTracks.length > 0) {
-      onTracksImported(newTracks);
-      setSuccessMsg(
-        `${newTracks.length} فایل صوتی دانلود و به کتابخانه اضافه شد.` +
-          (lastError ? ` (بعضی فایل‌ها ناموفق بودند: ${lastError})` : '')
-      );
-      setTimeout(() => onClose(), 1500);
-    } else {
-      setErrorMsg(lastError || 'دانلود فایل‌ها ناموفق بود.');
-    }
-  };
-
-  // پشتیبان‌گیری: ارسال کتابخانه (و در صورت انتخاب، فایل‌های صوتی) به پوشهٔ درایو
-  const handleBackupToDrive = async () => {
-    setBusy('backup');
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      requireConfig();
-      setProgress('در حال اتصال به گوگل درایو...');
-      const token = await getGoogleDriveAccessToken(config.clientId, config.clientSecret, config.refreshToken);
-      const files = await listDriveFolderFiles(token, config.folderId);
-
-      const cleanTracks = tracks.map((t) => (isVolatileUrl(t.audioUrl) ? { ...t, audioUrl: undefined } : t));
-      const json = JSON.stringify(
-        {
-          version: 2,
-          appName: 'Tanin Maddahi Sync',
-          exportTimestamp: Date.now(),
-          tracksCount: cleanTracks.length,
-          tracks: cleanTracks,
-        },
-        null,
-        2
-      );
-      setProgress('در حال ارسال فایل پشتیبان آثار و متن‌ها...');
-      const existingBackup = files.find((f) => f.name === BACKUP_FILE_NAME);
-      await uploadDriveFile(
-        token,
-        config.folderId,
-        BACKUP_FILE_NAME,
-        'application/json',
-        new Blob([json], { type: 'application/json' }),
-        existingBackup?.id
-      );
-
-      let uploaded = 0;
-      let skipped = 0;
-      let failed = 0;
-      let lastError = '';
-      if (includeAudio) {
-        const withAudio = tracks.filter((t) => t.hasLocalAudio);
-        for (let i = 0; i < withAudio.length; i++) {
-          const t = withAudio[i];
-          setProgress(`در حال ارسال صوت ${i + 1} از ${withAudio.length}: ${t.title}`);
-          const blob = await loadAudio(t.id);
-          if (!blob) continue;
-          const prefix = `${BACKUP_AUDIO_PREFIX}${t.id}__`;
-          const existing = files.find((f) => f.name.startsWith(prefix));
-          if (existing && Number(existing.size) === blob.size) {
-            skipped++;
-            continue;
-          }
-          const safeName = (t.audioFileName || 'audio.mp3').replace(/[^\w.\- \u0600-\u06FF]/g, '_');
-          try {
-            await uploadDriveFile(
-              token,
-              config.folderId,
-              `${prefix}${safeName}`,
-              blob.type || 'audio/mpeg',
-              blob,
-              existing?.id
-            );
-            uploaded++;
-          } catch (e: any) {
-            failed++;
-            lastError = e?.message || '';
-          }
-        }
-      }
-
-      let msg = `پشتیبان ${cleanTracks.length} اثر با موفقیت در گوگل درایو ذخیره شد.`;
-      if (includeAudio) {
-        msg += ` صوت‌ها: ${uploaded} ارسال‌شده، ${skipped} از قبل موجود`;
-        if (failed) msg += `، ${failed} ناموفق`;
-        msg += '.';
-      }
-      if (failed && lastError) {
-        setErrorMsg(lastError);
-      }
-      setSuccessMsg(msg);
-    } catch (e: any) {
-      setErrorMsg(e?.message || 'پشتیبان‌گیری ناموفق بود.');
-    } finally {
-      setBusy(null);
-      setProgress('');
-    }
-  };
-
-  // بازیابی: دانلود آخرین پشتیبان (و صوت‌ها) از درایو
-  const handleRestoreFromDrive = async () => {
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      requireConfig();
-    } catch (e: any) {
-      setErrorMsg(e.message);
-      return;
-    }
-    if (!window.confirm('کتابخانهٔ فعلی با پشتیبان گوگل درایو جایگزین می‌شود. ادامه می‌دهید؟')) {
-      return;
-    }
-
-    setBusy('restore');
-    try {
-      setProgress('در حال اتصال به گوگل درایو...');
-      const token = await getGoogleDriveAccessToken(config.clientId, config.clientSecret, config.refreshToken);
-      const files = await listDriveFolderFiles(token, config.folderId);
-      const backup = files.find((f) => f.name === BACKUP_FILE_NAME);
-      if (!backup) {
-        throw new Error('فایل پشتیبان در این پوشه پیدا نشد. ابتدا یک‌بار «ارسال پشتیبان» را بزنید.');
-      }
-
-      setProgress('در حال دانلود فایل پشتیبان...');
-      const text = await readBlobText(await downloadDriveFile(token, backup.id));
-      const parsed = JSON.parse(text);
-      const restored: MaddahiTrack[] = Array.isArray(parsed) ? parsed : parsed?.tracks;
-      if (!Array.isArray(restored) || restored.length === 0) {
-        throw new Error('فایل پشتیبان معتبر نیست یا هیچ اثری ندارد.');
-      }
-
-      const needAudio = restored.filter((t) => t.hasLocalAudio);
-      let gotAudio = 0;
-      for (let i = 0; i < needAudio.length; i++) {
-        const t = needAudio[i];
-        const f = files.find((x) => x.name.startsWith(`${BACKUP_AUDIO_PREFIX}${t.id}__`));
-        if (!f) continue;
-        setProgress(`در حال دانلود صوت ${i + 1} از ${needAudio.length}: ${t.title}`);
-        try {
-          const blob = await downloadDriveFile(token, f.id);
-          if (await saveAudio(t.id, blob)) gotAudio++;
-        } catch {
-          // ادامه با بقیه
-        }
-      }
-
-      onRestoreData(restored);
-      setSuccessMsg(
-        `${restored.length} اثر از گوگل درایو بازیابی شد` +
-          (needAudio.length ? ` (${gotAudio} از ${needAudio.length} فایل صوتی).` : '.')
-      );
-    } catch (e: any) {
-      setErrorMsg(e?.message || 'بازیابی ناموفق بود.');
-    } finally {
-      setBusy(null);
-      setProgress('');
-    }
+    onTracksImported(newTracks);
+    setSuccessMsg(`${newTracks.length} فایل صوتی با موفقیت به کتابخانه اضافه شد.`);
+    setTimeout(() => {
+      onClose();
+    }, 1200);
   };
 
   return (
@@ -422,7 +199,7 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
               <span>امنیت و حریم خصوصی توکن‌ها</span>
             </div>
             <p className="leading-relaxed text-stone-400">
-              توکن‌های شما فقط روی همین دستگاه ذخیره می‌شوند و مستقیماً (بدون هیچ سرور واسطه‌ای) برای دانلود، ارسال و پشتیبان‌گیری به Google OAuth و Google Drive فرستاده می‌شوند.
+              توکن‌های شما صرفاً در مرورگر شما (Local Storage) ذخیره شده و مستقیماً برای دریافت لیست صوت‌ها به Google OAuth و Google Drive ارسال می‌شوند و در هیچ سرور واسطه‌ای ذخیره نمی‌گردند.
             </p>
           </div>
 
@@ -541,53 +318,6 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
             </div>
           )}
 
-          <div className="p-3.5 rounded-xl bg-stone-900/90 border border-stone-800 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-400">
-              <CloudUpload className="w-4 h-4" />
-              <span>پشتیبان‌گیری و بازیابی با گوگل درایو</span>
-            </div>
-            <p className="text-[11px] text-stone-400 leading-relaxed">
-              آثار، متن‌ها، زمان‌بندی‌ها و یادداشت‌ها در فایل <span className="font-mono text-stone-300">{BACKUP_FILE_NAME}</span> داخل
-              همین پوشه ذخیره می‌شوند و با «بازیابی» دوباره برمی‌گردند. توکن شما باید دسترسی نوشتن در درایو داشته باشد.
-            </p>
-            <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeAudio}
-                onChange={(e) => setIncludeAudio(e.target.checked)}
-                className="w-4 h-4 rounded accent-emerald-500"
-              />
-              <span>فایل‌های صوتی هم ذخیره شوند (حجم بیشتر)</span>
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={handleBackupToDrive}
-                disabled={busy !== null}
-                className={`py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
-                  isGreen
-                    ? 'bg-[#14301d] text-emerald-300 border-[#225732]'
-                    : 'bg-[#301414] text-red-300 border-[#572222]'
-                } ${busy !== null ? 'opacity-60 cursor-not-allowed' : ''}`}
-              >
-                {busy === 'backup' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
-                <span>ارسال پشتیبان</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleRestoreFromDrive}
-                disabled={busy !== null}
-                className={`py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border border-stone-700 bg-stone-900 text-stone-200 transition-colors cursor-pointer ${
-                  busy !== null ? 'opacity-60 cursor-not-allowed' : ''
-                }`}
-              >
-                {busy === 'restore' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
-                <span>بازیابی از درایو</span>
-              </button>
-            </div>
-            {progress && <p className="text-[11px] text-amber-300 leading-relaxed">{progress}</p>}
-          </div>
-
           {fetchedFiles.length > 0 && (
             <div className="space-y-3 pt-2 border-t border-stone-800">
               <div className="flex items-center justify-between">
@@ -652,15 +382,14 @@ export const GoogleDriveSyncModal: React.FC<GoogleDriveSyncModalProps> = ({
               <button
                 type="button"
                 onClick={handleImportSelected}
-                disabled={busy !== null}
                 className={`w-full py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg ${
                   isGreen
                     ? 'bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-black'
                     : 'bg-red-600 hover:bg-red-500 text-stone-100 font-black'
                 }`}
               >
-                {busy === 'import' ? <Loader2 className="w-5 h-5 animate-spin" /> : <Download className="w-5 h-5" />}
-                <span>{busy === 'import' ? 'در حال دانلود...' : 'دانلود و افزودن فایل‌های انتخاب‌شده به کتابخانه'}</span>
+                <Download className="w-5 h-5" />
+                <span>افزودن فایل‌های انتخاب‌شده به کتابخانه طنین مداحی</span>
               </button>
             </div>
           )}
