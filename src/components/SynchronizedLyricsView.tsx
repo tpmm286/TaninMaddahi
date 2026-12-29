@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MaddahiTrack, LyricLine } from '../types/maddahi';
 import { AppTheme } from '../types/theme';
 import { formatTime } from '../utils/syncUtils';
+import { copyText } from '../utils/clipboard';
 import {
   Repeat,
   Type,
@@ -61,6 +62,12 @@ export const SynchronizedLyricsView: React.FC<SynchronizedLyricsViewProps> = ({
   const activeLineRef = useRef<HTMLDivElement>(null);
 
   const isGreen = theme === 'soft-green';
+  const [copyState, setCopyState] = useState('');
+  const copyPoem = async () => {
+    const ok = await copyText(track.lyricsLines.map((l) => l.text.trim()).filter(Boolean).join('\n'));
+    setCopyState(ok ? 'کپی شد ✓' : 'کپی نشد');
+    setTimeout(() => setCopyState(''), 1800);
+  };
 
   useEffect(() => {
     if (!autoScroll || activeLineIndex < 0 || !activeLineRef.current || !scrollContainerRef.current) {
@@ -130,6 +137,14 @@ export const SynchronizedLyricsView: React.FC<SynchronizedLyricsViewProps> = ({
             {lines.length} بند و مصراع همگام با صوت • روی هر بیت کلیک کنید تا صوت به آن ثانیه منتقل شود
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={copyPoem}
+          className="text-xs font-bold px-3 py-1.5 rounded-lg border border-amber-700/60 bg-amber-950/40 text-amber-300"
+        >
+          {copyState || 'کپی متن شعر'}
+        </button>
 
         {/* View Controls & Action Buttons */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">

@@ -3,18 +3,29 @@ import AsrWorker from './asr.worker?worker';
 
 export interface Word { text: string; start: number; end: number }
 
-/** کلمه‌ها را بر اساس مکث، علامت پایان جمله یا طول، به مصراع تبدیل می‌کند. */
-export function wordsToLines(words: Word[]) {
-  const lines: { text: string; startTime: number; endTime: number }[] = [];
-  let cur: Word[] = [];
-  words.forEach((w, i) => {
-    if (w.text.trim()) cur.push(w);
-    const next = words[i + 1];
-    if (cur.length && (!next || next.start - w.end > 0.6 || /[.!؟?]$/.test(w.text) || cur.length >= 8)) {
-      lines.push({ text: cur.map((c) => c.text.trim()).join(' '), startTime: cur[0].start, endTime: cur[cur.length - 1].end });
-      cur = [];
+/**
+ * تقسیم کلمه‌ها به مصراع: به‌جای شکستن با هر مکث، بهترین برش‌ها برای کل متن انتخاب می‌شوند
+ * (طول حدود ۶ کلمه، ترجیحاً روی مکث بلندتر). مکث بیش از ۵ ثانیه همیشه برش است.
+ */
+export function wordsToLines(all: Word[]) {
+  const w = all.filter((x) => x.text.trim());
+  const best = [0];
+  const from = [0];
+  for (let j = 1; j <= w.length; j++) {
+    best[j] = Infinity;
+    for (let i = j - 1; i >= 0 && j - i <= 10; i--) {
+      if (i < j - 1 && w[i + 1].start - w[i].end > 5) break;
+      const gap = j < w.length ? w[j].start - w[j - 1].end : 5;
+      const n = j - i;
+      const cost = best[i] + (n - 6) ** 2 - 4 * Math.min(gap, 3) - (/[.!؟?،,]$/.test(w[j - 1].text) ? 2 : 0) + 8;
+      if (cost < best[j]) { best[j] = cost; from[j] = i; }
     }
-  });
+  }
+  const lines: { text: string; startTime: number; endTime: number }[] = [];
+  for (let j = w.length; j > 0; j = from[j]) {
+    const part = w.slice(from[j], j);
+    lines.unshift({ text: part.map((c) => c.text.trim()).join(' '), startTime: part[0].start, endTime: part[part.length - 1].end });
+  }
   return lines;
 }
 
