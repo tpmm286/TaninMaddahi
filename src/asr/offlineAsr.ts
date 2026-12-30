@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { hasNative, transcribeNative } from './nativeAsr';
+import { runParallel } from './parallel';
 import AsrWorker from './asr.worker?worker';
 
 export interface Word { text: string; start: number; end: number }
@@ -30,7 +32,6 @@ export function wordsToLines(all: Word[]) {
 }
 
 export async function transcribeOffline(audio: ArrayBuffer, onProgress: (m: string) => void) {
-  if (!(window as any).DecompressionStream) throw new Error('برای حالت آفلاین، WebView گوشی را به‌روز کنید.');
   onProgress('آماده‌سازی صوت روی گوشی...');
   const ac = new AudioContext();
   const src = await ac.decodeAudioData(audio);
@@ -41,20 +42,28 @@ export async function transcribeOffline(audio: ArrayBuffer, onProgress: (m: stri
   node.connect(off.destination);
   node.start();
   const pcm = (await off.startRendering()).getChannelData(0).slice();
-  const worker = new AsrWorker();
-  try {
-    onProgress('بارگذاری مدل آفلاین...');
-    const words = await new Promise<Word[]>((resolve, reject) => {
+  if (hasNative()) {
+    try {
+      return wordsToLines(await transcribeNative(pcm, onProgress));
+    } catch (e) {
+      console.warn('native ASR failed, using WebAssembly', e);
+    }
+  }
+  if (!(window as any).DecompressionStream) throw new Error('برای حالت آفلاین، WebView گوشی را به‌روز کنید.');
+  onProgress('بارگذاری مدل آفلاین...');
+  // هر worker مدل خودش را دارد؛ روی گوشی کم‌حافظه حداکثر دو تا
+  const count = Math.max(1, Math.min((navigator as any).deviceMemory > 4 ? 4 : 2, (navigator.hardwareConcurrency || 2) - 1));
+  const workers = Array.from({ length: count }, () => new AsrWorker());
+  const base = new URL('asr/', document.baseURI).href;
+  const runners = workers.map((worker) => (part: Float32Array) =>
+    new Promise<Word[]>((resolve, reject) => {
       worker.onerror = (e) => reject(new Error(e.message));
-      worker.onmessage = ({ data }) => {
-        if (data.error) reject(new Error(data.error));
-        else if (data.words) resolve(data.words);
-        else onProgress(`تشخیص گفتار آفلاین: ${Math.round(data.progress * 100)}٪`);
-      };
-      worker.postMessage({ pcm, base: new URL('asr/', document.baseURI).href }, [pcm.buffer]);
-    });
-    return wordsToLines(words);
+      worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.words));
+      worker.postMessage({ pcm: part, base }, [part.buffer]);
+    }));
+  try {
+    return wordsToLines(await runParallel(pcm, runners, (p) => onProgress(`تشخیص گفتار آفلاین ×${count}: ${Math.round(p * 100)}٪`)));
   } finally {
-    worker.terminate();
+    workers.forEach((w) => w.terminate());
   }
 }
