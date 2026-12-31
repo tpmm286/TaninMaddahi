@@ -40,19 +40,8 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build offline ASR (TinyASR)
-        env:
-          TINYASR_REF: 39021c5372df3d311c9968583c60331e03ab097b
         run: |
-          set -euo pipefail
-          git clone https://github.com/dkaraush/tinyasr .tinyasr
-          git -C .tinyasr checkout "$TINYASR_REF"
-          rustup target add wasm32-unknown-unknown
-          RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --manifest-path asr-wasm/Cargo.toml
-          mkdir -p public/asr
-          cp asr-wasm/target/wasm32-unknown-unknown/release/tanin_asr.wasm public/asr/tinyasr.wasm
-          # پسوند .bin تا ابزار ساخت اندروید فایل gzip را باز نکند
-          cp .tinyasr/models/en-fa.tzf.gz public/asr/model.bin
-          cp .tinyasr/models/silero_vad.onnx.gz public/asr/vad.bin
+          bash scripts/build-asr.sh
 
       - name: Build web app
         run: npm run build
@@ -63,6 +52,17 @@ jobs:
 
       - name: Patch Android project
         run: node scripts/patch-android.mjs
+
+      - name: Build native multi-core ASR
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          # NEON در هدف ۳۲ بیتی باید صریحاً روشن شود
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-C target-feature=+neon"
+          cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -P 24 -o android/app/src/main/jniLibs --manifest-path asr-wasm/Cargo.toml build --release
+          node scripts/add-native-asr.mjs
 
       - name: Generate icons and splash (non-fatal)
         run: |
