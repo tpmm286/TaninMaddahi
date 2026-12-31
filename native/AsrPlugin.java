@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ir.tanin.asr;
 
+import android.content.Intent;
+import android.os.Build;
 import android.util.Base64;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.CapacitorPlugin;
@@ -25,16 +27,36 @@ public class AsrPlugin extends Plugin {
             return out.toByteArray();
         }
     }
+    private void service(boolean on) {
+        Intent i = new Intent(getContext(), AsrService.class);
+        if (!on) getContext().stopService(i);
+        else if (Build.VERSION.SDK_INT >= 26) getContext().startForegroundService(i);
+        else getContext().startService(i);
+    }
+    @Override protected void handleOnDestroy() {
+        service(false);
+        getContext().stopService(new Intent(getContext(), PlayService.class));
+    }
+    @PluginMethod public void playing(PluginCall call) {
+        Intent i = new Intent(getContext(), PlayService.class);
+        try {
+            if (!call.getBoolean("on", false)) getContext().stopService(i);
+            else if (Build.VERSION.SDK_INT >= 26) getContext().startForegroundService(i);
+            else getContext().startService(i);
+            call.resolve();
+        } catch (Exception e) { call.reject(String.valueOf(e)); }
+    }
     private void release() { if (handle != 0) { nStop(handle); handle = 0; } }
 
     @PluginMethod public void start(PluginCall call) {
+        service(true);
         thread.execute(() -> {
             try {
                 System.loadLibrary("tanin_asr");
                 release();
                 handle = nStart(asset("model.bin"), asset("vad.bin"));
-                if (handle == 0) call.reject("model load failed"); else call.resolve(new JSObject().put("threads", THREADS));
-            } catch (Throwable e) { call.reject(String.valueOf(e)); }
+                if (handle == 0) { service(false); call.reject("model load failed"); } else call.resolve(new JSObject().put("threads", THREADS));
+            } catch (Throwable e) { service(false); call.reject(String.valueOf(e)); }
         });
     }
     @PluginMethod public void run(PluginCall call) {
@@ -45,6 +67,6 @@ public class AsrPlugin extends Plugin {
         });
     }
     @PluginMethod public void stop(PluginCall call) {
-        thread.execute(() -> { release(); call.resolve(); });
+        thread.execute(() -> { release(); service(false); call.resolve(); });
     }
 }

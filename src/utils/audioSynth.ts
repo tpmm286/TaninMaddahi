@@ -1,3 +1,4 @@
+import { keepAliveWhilePlaying } from '../asr/keepAlive';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -74,6 +75,7 @@ export class MaddahiAudioEngine {
   private setupAudioElement(url: string) {
     if (!this.audioEl) {
       this.audioEl = new Audio();
+      keepAliveWhilePlaying(this.audioEl);
       this.audioEl.preload = 'auto';
 
       this.audioEl.addEventListener('timeupdate', () => {
